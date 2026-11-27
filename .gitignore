@@ -1,0 +1,25 @@
+# 构建产物
+target/
+node_modules/
+dist/
+*.class
+
+# 本地配置与密钥
+.env
+secret/
+*.pem
+*.key
+
+# 模型与语料（体积大，脚本下载）
+data/models/
+data/corpus/
+data/uploads/
+data/redis/
+*.ndjson.gz
+
+# 日志与编辑器
+*.log
+.idea/
+*.iml
+.vscode/
+.DS_Store
