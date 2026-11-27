@@ -26,7 +26,7 @@
 |---|---|
 | 后端 | Java 17（JDK 21 编译到 17）+ Spring Boot 3.x + MyBatis-Plus |
 | 数据库 | **本机 MariaDB 13.0.2**：业务表 + `VECTOR(1024)` + `FULLTEXT` |
-| Embedding | **Qwen3-Embedding-0.6B**，JVM 内 ONNX（int8，1024 维） |
+| Embedding | **Qwen3-Embedding-0.6B**，JVM 内 ONNX（int8，1024 维），**锁定 CPU** | iGPU/NPU 实测更慢或编译失败，见 `embedding_acceleration_research.md` |
 | 生成 | DeepSeek `deepseek-flash`（关闭思考模式，JSON 输出） |
 | 语料 | Redis 官方 `docs.ndjson.gz` |
 | 前端 | Vue 3 + TS + Element Plus + ECharts |
