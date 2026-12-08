@@ -13,13 +13,24 @@ secret/
 # 模型与语料（体积大，脚本下载）
 data/models/
 data/corpus/
+data/corpus_shzu/
+data/corpus_school/
 data/uploads/
 data/redis/
 *.ndjson.gz
+*.pdf
 
 # 日志与编辑器
 *.log
+__pycache__/
 .idea/
 *.iml
 .vscode/
 .DS_Store
+
+# D11：原题 docx 不入库（二进制原题），转换后的 md 入库；opencode 本地配置不入库
+SpringBoot实践项目-交付要求.docx
+opencode.jsonc
+
+# 本地私人材料（真实姓名/学号/课程班级/汇报稿），不入库
+local_private/
