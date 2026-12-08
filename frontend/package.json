@@ -1,0 +1,24 @@
+{
+  "name": "youxiaozhi-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
+    "preview": "vite preview",
+    "smoke:mock": "tsc scripts/mock-smoke.ts --ignoreConfig --outDir node_modules/.cache/smoke --module commonjs --target es2020 --skipLibCheck && node node_modules/.cache/smoke/scripts/mock-smoke.js"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "element-plus": "^2.14.9",
+    "vue": "^3.5.47",
+    "vue-router": "^5.6.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1",
+    "vue-tsc": "^3.4.1"
+  }
+}
