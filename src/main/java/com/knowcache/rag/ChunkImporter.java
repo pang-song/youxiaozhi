@@ -8,7 +8,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -25,6 +24,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -42,6 +42,20 @@ public class ChunkImporter {
     private static final String DOC_TITLE = "Redis 官方文档（NDJSON 快照）";
     private static final String DOC_SOURCE_TYPE = "NDJSON";
     private static final String DOC_STATUS = "PUBLISHED";
+
+    /**
+     * 语料范围：只收 Redis OSS 核心文档。
+     *
+     * <p>Redis Software / Cloud / Kubernetes Operator / Redis Insight 等企业版产品文档
+     * 语义上同样在讲持久化、集群、认证，全量导入时会系统性抢答核心 OSS 问题。
+     * 2026-11-28 实测：全量 20312 chunk 下 "How can I enable append-only persistence?"
+     * 的 top1 是 operate/rs 的页面，隐藏企业版文档（12939 chunk）后回到 OSS persistence 页。
+     */
+    private static final Set<String> IN_SCOPE_SEGMENTS =
+            Set.of("commands", "develop", "integrate", "get-started", "glossary", "apis");
+    private static final String SCOPE_URL_PREFIX = "https://redis.io/docs/latest/";
+    private static final String SCOPE_OPERATE = "operate";
+    private static final String SCOPE_OPERATE_SUB = "oss_and_stack";
 
     /** 短于此长度的 section 合并到上一个 chunk，避免碎片。 */
     private static final int MIN_MERGE_CHARS = 120;
@@ -63,9 +77,12 @@ public class ChunkImporter {
             "DELETE FROM document_chunk WHERE doc_id = ?";
     private static final String DELETE_DOC_SQL =
             "DELETE FROM knowledge_document WHERE id = ?";
+    /** 导入期间写入 published=0，全量跑完后再一次性置 1，半截数据对检索不可见。 */
     private static final String INSERT_CHUNK_SQL =
-            "INSERT INTO document_chunk(doc_id, seq, source_key, page_title, heading, content, source_url, anchor, published, embedding) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, VEC_FromText(?))";
+            "INSERT INTO document_chunk(doc_id, seq, source_key, page_title, heading, content, search_text, source_url, anchor, published, embedding) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, VEC_FromText(?))";
+    private static final String PUBLISH_DOC_CHUNKS_SQL =
+            "UPDATE document_chunk SET published = 1 WHERE doc_id = ?";
 
     private final JdbcTemplate jdbc;
     private final EmbeddingClient embedder;
@@ -79,10 +96,14 @@ public class ChunkImporter {
     /**
      * 导入 NDJSON（可 gzip）语料。
      *
+     * <p>刻意不开整体事务：每 {@value #INSERT_BATCH} 条 chunk 一次批提交。2.3 万 chunk 全量约
+     * 80 分钟，单事务一旦中途失败会把整轮工作回滚。改为分批提交后，失败只需重跑；
+     * 导入期间 chunk 以 {@code published=0} 写入，全部成功后一次性置 1，
+     * 因此半截数据既不会被检索到，也不影响下一次重导入。
+     *
      * @param limit 最多导入的 chunk 数，<= 0 表示全量
      * @param reset 先清空该语料的 chunk 与 document 行
      */
-    @Transactional
     public ImportResult importFile(Path path, int limit, boolean reset) {
         long start = System.currentTimeMillis();
 
@@ -131,6 +152,10 @@ public class ChunkImporter {
                 }
                 String pageTitle = page.path("title").asText("");
                 String pageUrl = blankToNull(page.path("url").asText(""));
+                if (!inScope(pageUrl)) {
+                    session.skippedOutOfScopePages++;
+                    continue;
+                }
 
                 Map<String, List<JsonNode>> examplesBySection = new HashMap<>();
                 for (JsonNode example : page.path("examples")) {
@@ -188,12 +213,13 @@ public class ChunkImporter {
         }
 
         session.finish();
+        int published = jdbc.update(PUBLISH_DOC_CHUNKS_SQL, docId);
         jdbc.update(UPDATE_DOC_SQL, DOC_TITLE, DOC_SOURCE_TYPE, DOC_STATUS, session.seq, docId);
 
         long millis = System.currentTimeMillis() - start;
-        log.info("语料导入完成：docId={}, chunks={}, 解析失败={}, 跳过非内容页={}, 跳过空 section={}, 耗时={}ms",
-                docId, session.seq, session.parseFailures, session.skippedNonContentPages,
-                session.skippedEmptySections, millis);
+        log.info("语料导入完成：docId={}, chunks={}, published={}, 解析失败={}, 跳过非内容页={}, 跳过范围外页={}, 跳过空 section={}, 耗时={}ms",
+                docId, session.seq, published, session.parseFailures, session.skippedNonContentPages,
+                session.skippedOutOfScopePages, session.skippedEmptySections, millis);
         return new ImportResult(1, session.seq, millis);
     }
 
@@ -255,6 +281,23 @@ public class ChunkImporter {
         }
         sb.append(']');
         return sb.toString();
+    }
+
+    /** Redis OSS 核心文档范围判定；url 缺失时不丢弃（不确定就保留）。 */
+    static boolean inScope(String url) {
+        if (url == null || url.isBlank()) {
+            return true;
+        }
+        int idx = url.indexOf(SCOPE_URL_PREFIX);
+        String rest = idx >= 0 ? url.substring(idx + SCOPE_URL_PREFIX.length()) : url;
+        String[] parts = rest.split("/");
+        if (parts.length == 0 || parts[0].isEmpty()) {
+            return true;
+        }
+        if (IN_SCOPE_SEGMENTS.contains(parts[0])) {
+            return true;
+        }
+        return SCOPE_OPERATE.equals(parts[0]) && parts.length > 1 && SCOPE_OPERATE_SUB.equals(parts[1]);
     }
 
     private static String cut(String value, int max) {
@@ -329,6 +372,11 @@ public class ChunkImporter {
         String embedText() {
             return pageTitle + "\n" + heading + "\n" + render();
         }
+
+        /** 关键词索引用的文本：标题 + 正文（正文里已含各 section 的 heading）。 */
+        String searchText() {
+            return pageTitle + " " + render();
+        }
     }
 
     /** 一次导入的可变状态：嵌入批、插入批、计数。 */
@@ -339,8 +387,12 @@ public class ChunkImporter {
         int reserved = 0;
         final List<Draft> pendingDrafts = new ArrayList<>();
         final List<Object[]> rowBuffer = new ArrayList<>();
+        final long startedAt = System.currentTimeMillis();
+        int inserted = 0;
+        int nextProgressAt = 1000;
         int parseFailures = 0;
         int skippedNonContentPages = 0;
+        int skippedOutOfScopePages = 0;
         int skippedEmptySections = 0;
 
         Session(long docId) {
@@ -386,6 +438,7 @@ public class ChunkImporter {
                         cut(draft.pageTitle, 512),
                         draft.heading,
                         draft.render(),
+                        draft.searchText(),
                         cut(draft.url, 1024),
                         draft.anchor,
                         toVectorLiteral(vector)
@@ -402,7 +455,14 @@ public class ChunkImporter {
                 return;
             }
             jdbc.batchUpdate(INSERT_CHUNK_SQL, rowBuffer);
+            inserted += rowBuffer.size();
             rowBuffer.clear();
+            if (inserted >= nextProgressAt) {
+                long elapsed = System.currentTimeMillis() - startedAt;
+                log.info("导入进度：已入库 {} chunk，用时 {}s，均 {}ms/chunk",
+                        inserted, elapsed / 1000, inserted == 0 ? 0 : elapsed / inserted);
+                nextProgressAt += 1000;
+            }
         }
 
         void finish() {

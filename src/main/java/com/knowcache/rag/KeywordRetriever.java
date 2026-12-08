@@ -26,9 +26,9 @@ public class KeywordRetriever {
 
     private static final String SEARCH_SQL = """
             SELECT id, doc_id, page_title, heading, content, source_url, anchor,
-                   MATCH(content) AGAINST (?) AS score
+                   MATCH(search_text) AGAINST (?) AS score
             FROM document_chunk
-            WHERE published = 1 AND MATCH(content) AGAINST (?)
+            WHERE published = 1 AND MATCH(search_text) AGAINST (?)
             ORDER BY score DESC
             LIMIT ?
             """;

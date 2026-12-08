@@ -1,3 +1,8 @@
+# 端口：8080 被本机 qbittorrent-nox WebUI 占用（设计方进程，不碰），
+# 现场裁决改为 8090，前端代理 / README / 演示脚本同步 8090。可用 SERVER_PORT 覆盖。
+server:
+  port: ${SERVER_PORT:8090}
+
 spring:
   application:
     name: knowcache
@@ -13,12 +18,19 @@ spring:
       schema-locations: classpath:schema.sql
 
 knowcache:
+  security:
+    # D2：JWT 密钥（HS256，≥32 字节）。演示默认值，生产必须用环境变量覆盖。
+    jwt-secret: ${JWT_SECRET:dev-only-knowcache-demo-secret-change-in-prod}
+    # F01：token 过期 2 小时
+    ttl-seconds: 7200
   embedding:
     model-dir: ${EMBEDDING_MODEL_DIR:data/models/qwen3-embedding-0.6b}
     threads: ${EMBEDDING_THREADS:8}
   rag:
     top-k: 6
-    vector-candidates: 40
+    # HNSW 近似召回在 LIMIT=40 时会漏掉正确答案（实测 OBJECT FREQ 页面），100 起才稳定；
+    # 代价约 +1s 检索耗时。调整依据见 eval/README.md 与 2026-11-28 的排查记录。
+    vector-candidates: 100
     keyword-candidates: 20
     min-similarity: 0.45
   llm:
