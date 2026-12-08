@@ -1,0 +1,294 @@
+{
+  "name": "优小智 API 契约",
+  "version": "1.2",
+  "frozen_at": "2026-12-08T17:00:00+08:00",
+  "revision": "v1.2 (2026-12-08 20:20)：补 GET /api/admin/fault-injection 查询口（实现早已存在，POST 开关的查询口），endpoints 共 25 条；v1.1 的 24 条不变（内容仅补齐 GET /api/chat/sessions 的 agentName 示例与 PM 裁决说明、knowledge-usage 的 qaTotal 口径、PATCH /api/tickets/{id}/status 的 ticket 字段）。另记 PM 裁决 2026-12-08：GET /api/chat/sessions 允许全部登录角色读取（各按归属过滤），与 AuthFilter ALL_ROLES 一致。| v1.1 (2026-12-08 17:35)：① POST /api/chat/sessions/{id}/messages 扩 AGENT 代回（F09，仅 HUMAN_ACTIVE）；② 新增 GET /api/admin/users（F15 管理页）；③ 新增 GET /api/tickets/{id}/history（F10 留痕）。均为 PM 裁决，W3 提出的契约缺口。",
+  "owner": "PM（唯一可修改人；子代理发现对不上一律报 PM，以后端实测为准再改本文件并通知 W3）",
+  "source": "Docs/KnowCache_plan_draft.md §6（内部任务书 §2 本地存档，不入库）",
+  "conventions": {
+    "base_path": "/api",
+    "success_shape": { "code": 0, "message": "ok", "data": {}, "traceId": "8f2c...uuid" },
+    "error_shape": { "code": 40100, "message": "未登录或凭证过期", "data": null, "traceId": "..." },
+    "error_codes": {
+      "0": "成功",
+      "40000": "参数校验失败",
+      "40100": "未登录 / token 过期或无效",
+      "40300": "越权（角色不足或非归属资源）",
+      "40400": "资源不存在",
+      "40900": "状态机非法流转 / 资源冲突",
+      "41300": "文件超过 20MB 或类型不允许",
+      "42900": "限流 / 模型预算耗尽",
+      "50310": "下游依赖不可用（DB/模型）",
+      "50330": "下游超时"
+    },
+    "auth": "Authorization: Bearer <JWT>；HS256；过期 2h；claims: sub=username, uid, username, role, nickname（PM 修订：以 W2a 实现为准）",
+    "base_url": "http://127.0.0.1:8090（现场裁决：8080 被本机 qbittorrent-nox WebUI 占用，不碰设计方进程；前端 dev 代理 /api → 8090）",
+    "pagination_request": "page=1(默认), size=20(默认, 上限100)",
+    "pagination_response": { "total": 123, "list": [] },
+    "fault_injection": "PM 扩展端点（依据 F07『可演示的故障注入开关』，任务书 API 表未列，现场裁决记录于 W-c commit）"
+  },
+  "roles": {
+    "enumeration": ["ADMIN", "KB_EDITOR", "AGENT", "USER", "SUPERVISOR"],
+    "matrix": {
+      "POST /api/auth/login": ["*"],
+      "GET /api/auth/me": ["*"],
+      "POST /api/knowledge/documents": ["KB_EDITOR"],
+      "GET /api/knowledge/documents": ["ADMIN", "KB_EDITOR", "AGENT", "USER", "SUPERVISOR"],
+      "GET /api/knowledge/documents/{id}": ["ADMIN", "KB_EDITOR", "AGENT", "USER", "SUPERVISOR"],
+      "POST /api/knowledge/documents/{id}/publish": ["KB_EDITOR"],
+      "POST /api/knowledge/documents/{id}/offline": ["KB_EDITOR"],
+      "POST /api/knowledge/documents/{id}/reparse": ["KB_EDITOR"],
+      "POST /api/chat/sessions": ["USER"],
+      "GET /api/chat/sessions": ["ADMIN", "AGENT", "SUPERVISOR", "USER(仅本人会话)", "KB_EDITOR(仅本人会话，通常为空列表)"],
+      "GET /api/chat/sessions/{id}/messages": ["归属本人 / AGENT / ADMIN / SUPERVISOR"],
+      "POST /api/chat/sessions/{id}/messages": ["USER(本人会话)", "AGENT(仅 status=HUMAN_ACTIVE 的会话，人工代回)"],
+      "POST /api/chat/sessions/{id}/handoff": ["USER"],
+      "POST /api/chat/sessions/{id}/takeover": ["AGENT"],
+      "POST /api/chat/messages/{id}/feedback": ["USER"],
+      "POST /api/tickets": ["USER"],
+      "GET /api/tickets": ["ADMIN", "AGENT(全部) / USER(本人创建) / SUPERVISOR(全部)"],
+      "PATCH /api/tickets/{id}/status": ["AGENT", "SUPERVISOR"],
+      "GET /api/reports/knowledge-usage": ["SUPERVISOR", "ADMIN"],
+      "GET /api/reports/model-usage": ["SUPERVISOR", "ADMIN"],
+      "GET /api/admin/audit-logs": ["ADMIN"],
+      "POST /api/admin/fault-injection": ["ADMIN"],
+      "GET /api/admin/fault-injection": ["ADMIN"],
+      "GET /api/admin/users": ["ADMIN"],
+      "GET /api/tickets/{id}/history": ["ADMIN", "AGENT", "SUPERVISOR", "USER(仅本人创建的工单)"]
+    },
+    "denied_response": "任何角色不匹配 → HTTP 403 + code 40300（越权用例硬指标，F02）"
+  },
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "role": "公开",
+      "request": { "username": "admin01", "password": "demo1234" },
+      "response": { "code": 0, "message": "ok", "data": { "token": "eyJhbG...", "expiresIn": 7200, "user": { "id": 1, "username": "admin01", "nickname": "系统管理员", "role": "ADMIN" } }, "traceId": "..." },
+      "notes": "密码 BCrypt 校验；失败 40100（不区分用户不存在/密码错）；登录成功写 operation_log"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/me",
+      "role": "登录",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "id": 1, "username": "admin01", "nickname": "系统管理员", "role": "ADMIN" }, "traceId": "..." },
+      "notes": "token 无效/过期 → 40100"
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/documents",
+      "role": "KB_EDITOR",
+      "request": "multipart/form-data: file(必填, .txt/.md/.pdf, ≤20MB); title(可选, 缺省取文件名)",
+      "response": { "code": 0, "message": "ok", "data": { "id": 101, "title": "教室借用流程", "sourceType": "PDF", "status": "OFFLINE", "chunkCount": 0, "parseError": null }, "traceId": "..." },
+      "notes": "新建默认 OFFLINE（待发布，便于演示状态机）；类型/大小不合规 41300；解析失败落 parse_error 仍返回 200+记录"
+    },
+    {
+      "method": "GET",
+      "path": "/api/knowledge/documents",
+      "role": "登录（全部 5 角色）",
+      "request": "page,size,status(可选: PUBLISHED|OFFLINE),keyword(标题模糊,可选),sort(可选: updatedAtDesc|createdAtDesc, 默认 updatedAtDesc)",
+      "response": { "code": 0, "message": "ok", "data": { "total": 493, "list": [ { "id": 1, "title": "...", "sourceType": "MD", "status": "PUBLISHED", "chunkCount": 12, "businessCategory": "选课与课程", "businessPoint": "补退选", "effectivePeriod": "2025-2026学年第二学期", "sourceUrl": "https://jwc.demo.edu.cn/...", "publishedAt": "2025-09-01", "updatedAt": "2026-12-08T19:30:00" } ] }, "traceId": "..." },
+      "notes": "列表必分页（N06）"
+    },
+    {
+      "method": "GET",
+      "path": "/api/knowledge/documents/{id}",
+      "role": "登录",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "id": 1, "title": "...", "sourceType": "MD", "status": "PUBLISHED", "chunkCount": 12, "businessCategory": "选课与课程", "businessPoint": "补退选", "effectivePeriod": "2025-2026学年第二学期", "sourceUrl": "https://jwc.demo.edu.cn/...", "publishedAt": "2025-09-01", "uploader": "editor01", "parseError": null, "createdAt": "...", "updatedAt": "..." }, "traceId": "..." },
+      "notes": "详情含 chunk 数与业务分类（F03）"
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/documents/{id}/publish",
+      "role": "KB_EDITOR",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "id": 1, "status": "PUBLISHED" }, "traceId": "..." },
+      "notes": "OFFLINE→PUBLISHED；已 PUBLISHED 再发布 → 40900；同步置 chunk.published=1；写 operation_log"
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/documents/{id}/offline",
+      "role": "KB_EDITOR",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "id": 1, "status": "OFFLINE" }, "traceId": "..." },
+      "notes": "PUBLISHED→OFFLINE；已 OFFLINE 再下线 → 40900；chunk.published=0（向量保留）；写 operation_log"
+    },
+    {
+      "method": "POST",
+      "path": "/api/knowledge/documents/{id}/reparse",
+      "role": "KB_EDITOR",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "id": 1, "chunkCount": 12, "status": "PUBLISHED" }, "traceId": "..." },
+      "notes": "重新分块+向量化，chunk 重建（seq 幂等覆盖）；状态不变；写 operation_log"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/sessions",
+      "role": "USER",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "id": 501, "title": "新会话", "status": "ACTIVE", "createdAt": "..." }, "traceId": "..." },
+      "notes": "归属当前用户"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chat/sessions",
+      "role": "登录（全部 5 角色）；USER/KB_EDITOR 仅本人，AGENT/ADMIN/SUPERVISOR 可看全部",
+      "request": "status(可选: ACTIVE|WAITING_HUMAN|HUMAN_ACTIVE|CLOSED), page, size",
+      "response": { "code": 0, "message": "ok", "data": { "total": 8, "list": [ { "id": 501, "title": "新会话", "status": "WAITING_HUMAN", "ownerId": 12, "ownerName": "学生甲", "agentId": null, "agentName": "客服甲", "updatedAt": "...", "messageCount": 6 } ] }, "traceId": "..." },
+      "notes": "AGENT 用它看待接管队列（F09）。`agentName` 可为 null（未接管会话），字段实现于 9ee1b51 补齐。PM 裁决 2026-12-08：允许全部登录角色读取（各按归属过滤），与 AuthFilter ALL_ROLES 一致"
+    },
+    {
+      "method": "GET",
+      "path": "/api/chat/sessions/{id}/messages",
+      "role": "归属本人 / AGENT / ADMIN / SUPERVISOR；他人普通 USER → 40300",
+      "request": "page, size（按 id 升序分页）",
+      "response": { "code": 0, "message": "ok", "data": { "total": 6, "list": [ { "id": 9001, "role": "USER", "content": "转专业怎么申请？", "citations": [], "confidence": null, "needHuman": false, "rating": null, "createdAt": "..." }, { "id": 9002, "role": "ASSISTANT", "content": "……", "citations": [ { "chunkId": 123, "docId": 1, "title": "普通本科转专业管理办法", "heading": "第三章 条件", "snippet": "……", "url": "https://jwc.demo.edu.cn/...", "publishedAt": "2025-06-01", "score": 0.83 } ], "confidence": "high", "needHuman": false, "rating": "UP", "createdAt": "..." } ] }, "traceId": "..." },
+      "notes": "引用四要素齐全：chunkId/标题/URL/片段/发布时间（F06、N05）"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/sessions/{id}/messages",
+      "role": "USER（归属校验，他人 40300）",
+      "request": { "content": "英语免修需要什么条件？" },
+      "response": { "code": 0, "message": "ok", "data": { "userMessage": { "id": 9003, "content": "..." }, "assistantMessage": { "id": 9004, "content": "根据《外语免修管理办法》……", "citations": [ { "chunkId": 456, "docId": 2, "title": "...", "heading": "...", "snippet": "...", "url": "https://jwc.demo.edu.cn/...", "publishedAt": "2024-09-01", "score": 0.77 } ], "confidence": "high", "needHuman": false, "degraded": false } }, "traceId": "..." },
+      "notes": "近 6 轮上下文截断；向量 top-K + RRF（D3：关键词路中文为空时单路降级）；引用必须是本次召回子集，非法引用丢弃；无检索→兜底话术+needHuman=true；低置信→confidence=low；超时→重试1次→抽取式(degraded=true)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/sessions/{id}/handoff",
+      "role": "USER（归属校验）",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "id": 501, "status": "WAITING_HUMAN" }, "traceId": "..." },
+      "notes": "ACTIVE→WAITING_HUMAN；非 ACTIVE → 40900；状态留痕"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/sessions/{id}/takeover",
+      "role": "AGENT",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "id": 501, "status": "HUMAN_ACTIVE", "agentId": 31, "agentName": "客服甲" }, "traceId": "..." },
+      "notes": "WAITING_HUMAN→HUMAN_ACTIVE；已被他人接管 → 40900；写 operation_log"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/messages/{id}/feedback",
+      "role": "USER（消息归属校验）",
+      "request": { "rating": "UP" },
+      "response": { "code": 0, "message": "ok", "data": { "id": 9004, "rating": "UP" }, "traceId": "..." },
+      "notes": "rating ∈ UP|DOWN；只对 ASSISTANT 消息；入报表（F11）"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tickets",
+      "role": "USER",
+      "request": { "sessionId": 501, "title": "转专业咨询未解决", "category": "学籍异动", "priority": "HIGH", "content": "..." },
+      "response": { "code": 0, "message": "ok", "data": { "id": 701, "status": "OPEN", "category": "学籍异动", "priority": "HIGH", "createdAt": "..." }, "traceId": "..." },
+      "notes": "category ∈业务域 10 词；priority ∈ LOW|MEDIUM|HIGH|URGENT；可从会话一键转工单（F10）；初始 OPEN，写 ticket_history"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets",
+      "role": "AGENT/SUPERVISOR/ADMIN 全部；USER 仅本人创建",
+      "request": "status(可选: OPEN|ASSIGNED|RESOLVED|CLOSED|REJECTED), priority(可选), category(可选), page, size",
+      "response": { "code": 0, "message": "ok", "data": { "total": 12, "list": [ { "id": 701, "title": "...", "category": "学籍异动", "priority": "HIGH", "status": "OPEN", "assigneeId": null, "creatorId": 12, "sessionId": 501, "createdAt": "...", "updatedAt": "..." } ] }, "traceId": "..." },
+      "notes": "列表必分页"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/tickets/{id}/status",
+      "role": "AGENT / SUPERVISOR",
+      "request": { "targetStatus": "ASSIGNED" },
+      "response": { "code": 0, "message": "ok", "data": { "id": 701, "status": "ASSIGNED", "ticket": { "id": 701, "title": "转专业咨询未解决", "category": "学籍异动", "priority": "HIGH", "status": "ASSIGNED", "assigneeId": 31, "creatorId": 12, "sessionId": 501, "createdAt": "...", "updatedAt": "..." }, "history": [ { "from": "OPEN", "to": "ASSIGNED", "operator": "客服甲", "at": "..." } ] }, "traceId": "..." },
+      "notes": "实现返回 `{id,status,ticket,history}` 四个字段（v1.2 补记 `ticket`，为工单最新整行，便于前端免二次拉取）。合法流转 OPEN→ASSIGNED→RESOLVED→CLOSED，OPEN|ASSIGNED→REJECTED；非法 → 40900；ASSIGNED 时记 assignee=当前用户；每次变更写 ticket_history + operation_log。**字段口径（v1.1 实测备注）**：本端点内联 history 用 `at`，`GET /api/tickets/{id}/history` 用 `createdAt`——前端已分别适配，后端保持现状（PM 裁决：不动已通过测试的实现，风险仅为字段名不一致）"
+    },
+    {
+      "method": "GET",
+      "path": "/api/reports/knowledge-usage",
+      "role": "SUPERVISOR / ADMIN",
+      "request": "days(可选, 默认 7)",
+      "response": { "code": 0, "message": "ok", "data": { "periodDays": 7, "qaTotal": 128, "citationHitRate": 0.91, "noAnswerRate": 0.06, "satisfaction": 0.87, "avgResponseMs": 8420, "definition": { "qaTotal": "窗口内 ASSISTANT 消息条数", "citationHitRate": "assistant 消息 citations 非空数 / assistant 消息总数", "noAnswerRate": "degraded 或 citations 为空的问答数 / 问答总数", "satisfaction": "UP / (UP+DOWN)", "avgResponseMs": "chat 问答端到端耗时均值(model_call_log)" } }, "traceId": "..." },
+      "notes": "口径必须随响应返回（N08/F12）；数字来自真实表，禁止手填"
+    },
+    {
+      "method": "GET",
+      "path": "/api/reports/model-usage",
+      "role": "SUPERVISOR / ADMIN",
+      "request": "days(可选, 默认 7)",
+      "response": { "code": 0, "message": "ok", "data": { "periodDays": 7, "calls": 130, "p50Ms": 6200, "p95Ms": 15400, "promptTokens": 210000, "completionTokens": 46000, "estimatedCost": 0.31, "failures": 2, "definition": { "p50Ms": "model_call_log.duration_ms 分位", "estimatedCost": "按 application.yml 配置单价 × token 估算" } }, "traceId": "..." },
+      "notes": "全部来自 model_call_log"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/audit-logs",
+      "role": "ADMIN",
+      "request": "action(可选), page, size",
+      "response": { "code": 0, "message": "ok", "data": { "total": 42, "list": [ { "id": 1, "operator": "admin01", "action": "DOCUMENT_PUBLISH", "targetType": "knowledge_document", "targetId": "1", "detail": "...", "createdAt": "..." } ] }, "traceId": "..." },
+      "notes": "登录、发布/下线、工单变更、接管均入 operation_log（F13）"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/fault-injection",
+      "role": "ADMIN",
+      "request": { "fault": "LLM_TIMEOUT", "enabled": true },
+      "response": { "code": 0, "message": "ok", "data": { "fault": "LLM_TIMEOUT", "enabled": true }, "traceId": "..." },
+      "notes": "PM 扩展（F07）。fault ∈ LLM_TIMEOUT|LLM_ERROR|RETRIEVAL_EMPTY|LLM_SLOW；状态存内存 Bean，重启即关；GET 同路径返回当前状态；演示脚本必走一遍（§2.1-F07）"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/fault-injection",
+      "role": "ADMIN",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": { "fault": "LLM_TIMEOUT", "enabled": false }, "traceId": "..." },
+      "notes": "v1.2 补录：POST 开关的查询口，实现早已存在（`GET` 同路径返回当前故障开关状态），v1.0/v1.1 只在 POST 条目里带了一句、未单列"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/users",
+      "role": "ADMIN",
+      "request": "page,size(可选),role(可选)",
+      "response": { "code": 0, "message": "ok", "data": { "total": 5, "list": [ { "id": 4, "username": "user01", "nickname": "学生用户", "role": "USER", "enabled": true, "createdAt": "..." } ] }, "traceId": "..." },
+      "notes": "PM 扩展 v1.1（F15 管理页『用户+审计』，契约 v1.0 漏列）。不返回密码哈希；只读，不提供增删改（范围边界）。"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tickets/{id}/history",
+      "role": "ADMIN / AGENT / SUPERVISOR / USER(仅本人创建，否则 40300)",
+      "request": {},
+      "response": { "code": 0, "message": "ok", "data": [ { "id": 1, "from": "OPEN", "to": "ASSIGNED", "operator": "客服甲", "remark": null, "createdAt": "..." } ], "traceId": "..." },
+      "notes": "PM 扩展 v1.1（F10『状态留痕』需可随时查看，v1.0 只在 PATCH 响应里带一次）"
+    }
+  ],
+  "schema_requirements_for_w2a": {
+    "owner": "W2a 独占 schema.sql；本节是 PM 冻结的字段需求，W2a 不得删改语义，可加索引",
+    "knowledge_document_additions": [
+      { "column": "source_url", "type": "VARCHAR(1024) NULL", "why": "引用跳转/溯源" },
+      { "column": "published_at", "type": "DATE NULL", "why": "引用展示发布时间（F06）；来自 md front matter published" },
+      { "column": "business_category", "type": "VARCHAR(64) NULL", "why": "D4 清洗字段=business_domain（W1a 产出）" },
+      { "column": "business_point", "type": "VARCHAR(64) NULL", "why": "D4 清洗字段（W1a 产出）" },
+      { "column": "effective_period", "type": "VARCHAR(32) NULL", "why": "D4 清洗字段（W1a 产出）" },
+      { "column": "parse_error", "type": "VARCHAR(512) NULL", "why": "F04 解析失败记录原因" },
+      { "column": "uploader_id", "type": "BIGINT NULL", "why": "F04 上传者" },
+      { "column": "status", "type": "VARCHAR(16) NOT NULL DEFAULT 'OFFLINE'", "why": "PUBLISHED|OFFLINE；仅 PUBLISHED 参与检索（F03/F05）" }
+    ],
+    "document_chunk_additions": [
+      { "column": "search_text", "type": "MEDIUMTEXT NULL", "why": "D8 已落地，保持 FULLTEXT ft_chunk_search(search_text)" }
+    ],
+    "new_tables": [
+      { "name": "sys_user", "columns": "id BIGINT PK AI, username VARCHAR(64) UNIQUE NOT NULL, password VARCHAR(100) NOT NULL(BCrypt), nickname VARCHAR(64), role VARCHAR(16) NOT NULL ENUM(ADMIN/KB_EDITOR/AGENT/USER/SUPERVISOR), enabled TINYINT DEFAULT 1, created_at, updated_at" },
+      { "name": "chat_session", "columns": "id BIGINT PK AI, title VARCHAR(255), owner_id BIGINT NOT NULL, agent_id BIGINT NULL, status VARCHAR(16) NOT NULL DEFAULT ACTIVE ENUM(ACTIVE/WAITING_HUMAN/HUMAN_ACTIVE/CLOSED), created_at, updated_at, KEY idx_session_status(status), KEY idx_session_owner(owner_id)" },
+      { "name": "chat_message", "columns": "id BIGINT PK AI, session_id BIGINT NOT NULL, sender VARCHAR(16) NOT NULL ENUM(USER/ASSISTANT/SYSTEM/AGENT), content MEDIUMTEXT NOT NULL, citations JSON NULL, confidence VARCHAR(8) NULL, need_human TINYINT DEFAULT 0, degraded TINYINT DEFAULT 0, rating VARCHAR(4) NULL ENUM(UP/DOWN), latency_ms INT NULL, created_at, KEY idx_msg_session(session_id,id)" },
+      { "name": "service_ticket", "columns": "id BIGINT PK AI, session_id BIGINT NULL, title VARCHAR(255) NOT NULL, content TEXT, category VARCHAR(64) NULL, priority VARCHAR(8) NOT NULL DEFAULT MEDIUM ENUM(LOW/MEDIUM/HIGH/URGENT), status VARCHAR(16) NOT NULL DEFAULT OPEN ENUM(OPEN/ASSIGNED/RESOLVED/CLOSED/REJECTED), creator_id BIGINT NOT NULL, assignee_id BIGINT NULL, created_at, updated_at, KEY idx_ticket_status(status)" },
+      { "name": "ticket_history", "columns": "id BIGINT PK AI, ticket_id BIGINT NOT NULL, from_status VARCHAR(16) NULL, to_status VARCHAR(16) NOT NULL, operator_id BIGINT NOT NULL, remark VARCHAR(255) NULL, created_at, KEY idx_th_ticket(ticket_id)" },
+      { "name": "model_call_log", "columns": "id BIGINT PK AI, scene VARCHAR(32) NOT NULL, model VARCHAR(64), prompt_tokens INT, completion_tokens INT, duration_ms INT, success TINYINT, error VARCHAR(512) NULL, trace_id VARCHAR(64) NULL, created_at, KEY idx_mcl_created(created_at)" },
+      { "name": "operation_log", "columns": "id BIGINT PK AI, operator_id BIGINT NULL, operator_name VARCHAR(64), action VARCHAR(64) NOT NULL, target_type VARCHAR(64) NULL, target_id VARCHAR(64) NULL, detail VARCHAR(512) NULL, trace_id VARCHAR(64) NULL, created_at, KEY idx_ol_action(action), KEY idx_ol_created(created_at)" },
+      { "name": "sys_user 已列；knowledge_document/document_chunk 沿用现有表做 ALTER（IF NOT EXISTS 语义/幂等可重跑）" }
+    ],
+    "constraints": [
+      "schema.sql 必须幂等可重跑（CREATE TABLE IF NOT EXISTS / 安全的列存在性判断）",
+      "document_chunk.published 与 knowledge_document.status 联动：发布=1、下线=0",
+      "seed 数据（D6）：5 角色账号，密码统一 demo1234 的 BCrypt hash，INSERT IGNORE 幂等"
+    ]
+  }
+}

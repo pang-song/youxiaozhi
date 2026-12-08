@@ -1,14 +1,18 @@
 # KnowCache 项目规划草案 v3
 
 > 状态：draft（可覆盖）
-> 日期：2026-11-27
-> 前体需求：`项目2-基于大语言模型的智能客服与知识库系统.md`
+> 日期：2026-11-27（v4：2026-12-08）
+> 前体需求与统一交付要求：课程材料（本地存档，不入库）
 > v3 纠正：**Redis 是语料来源（Redis 官方文档），不是系统组件。架构中没有 Redis。**
-> 已拉取并核对：DeepSeek 分享会话 `0qccjlai9q35bl1oqv` + `dsh-session-0c60850c…` 压缩包。
+> v4（2026-12-08，设计方拍板）：**选题锁定交付要求的项目 2；Redis 文档语料作废**，改为某高校官网
+> 公开流程文档（493 篇，脱敏后 Markdown）；系统品牌 = "中部某高校 · 智慧校园服务台（课程演示）"，
+> 全链路不出现真实校名。采集与脱敏见 §4.1。
 
 ---
 
 ## 0. 先把误解钉死
+
+> v4 注：本节结论（架构不装 Redis）仍然成立；但 **Redis 语料已于 v4 作废**，换为高校流程文档，见 §4.1。本节保留为历史决策记录。
 
 之前 v2 把 "Redis 的 NDJSON" 理解成"Redis 作为向量库"，错了。实际情况是：
 
@@ -24,11 +28,11 @@
 
 | 项 | 选择 |
 |---|---|
-| 后端 | Java 17（JDK 21 编译到 17）+ Spring Boot 3.x + MyBatis-Plus |
+| 后端 | Java 17（JDK 21 编译到 17）+ Spring Boot 3.x + spring-jdbc `JdbcTemplate` |
 | 数据库 | **本机 MariaDB 13.0.2**：业务表 + `VECTOR(1024)` + `FULLTEXT` |
 | Embedding | **Qwen3-Embedding-0.6B**，JVM 内 ONNX（int8，1024 维），**锁定 CPU** | iGPU/NPU 实测更慢或编译失败，见 `embedding_acceleration_research.md` |
 | 生成 | DeepSeek `deepseek-flash`（关闭思考模式，JSON 输出） |
-| 语料 | Redis 官方 `docs.ndjson.gz` |
+| 语料 | **某高校官网公开流程/规章/服务指南**（脱敏 Markdown，493 篇 ≈600 万字符，v4 换向） |
 | 前端 | Vue 3 + TS + Element Plus + ECharts |
 | 部署 | 本地进程，无 Docker |
 
@@ -51,6 +55,15 @@
 
 **作废的探索**：redis-stack + RediSearch + Friso 那一套（含 jieba 预分词绕坑）全部不再需要。
 
+**v4 新增实测（2026-12-08）**：
+
+| 验证 | 结果 |
+|---|---|
+| 官网公开页抓取 | ✅ 34 栏目 / 493 篇 / 约 600 万字符，0 错误、0 空文 |
+| PDF 文本提取 | ✅ 178 篇内嵌 PDF 经 pdftotext 提取并入正文 |
+| 脱敏规则 | ✅ 12 用例自测 + 全量 `--check` 源词清零（校名/域名/区号/邮编/手机/邮箱），幂等复跑 0 修改 |
+| 公示/名单类过滤 | ✅ 128 篇含个人数据标题自动跳过（不入库） |
+
 ---
 
 ## 3. 架构
@@ -62,7 +75,7 @@ Vue3 前端
 Spring Boot
   ├─ Controller（登录/文档/会话/工单/报表）
   ├─ Service（权限、状态机、检索、生成、统计）
-  ├─ Mapper（MyBatis-Plus）
+  ├─ Service 直连 JdbcTemplate（spring-jdbc，无 Mapper 层）
   ├─ EmbeddingClient（JVM 内 ONNX，单例）
   └─ LlmClient（DeepSeek）
    │
@@ -88,31 +101,32 @@ Spring Boot
 
 ## 4. 数据设计
 
-### 4.1 语料导入（NDJSON）
+### 4.1 语料采集与脱敏（v4，替代原 NDJSON 方案）
 
-feed 每行结构（schema v3）：
+**决策（2026-12-08，设计方拍板）**：Redis 文档语料作废。新语料 = 某高校官网公开的业务流程 /
+规章制度 / 服务指南——项目 2 的行业场景就是校园客服，中文、可溯源、与工单场景天然匹配；
+顺带解决原方案"英文语料 + 中文提问靠跨语言检索"的弱点。
 
-```json
-{"schema_version":3,"id":"develop/clients/redis-py","title":"redis-py guide",
- "url":"https://redis.io/docs/latest/develop/clients/redis-py/","summary":"...",
- "page_type":"content","content_hash":"...","sections":[{"id":"...","title":"...","role":"overview","text":"..."}],
- "examples":[{"id":"...","language":"python","code":"...","section_id":"..."}]}
-```
+**工具（纯 Python 标准库 + pandoc + pdftotext，零 pip 依赖）**：
 
-导入规则：
-- 跳过 `page_type=index`（导航页）；
-- 每个 `section` 作为一个 chunk；`text` < 120 字符时与同页下一节合并；单 chunk 上限 1000 字符；
-- 嵌入文本 = `page.title + "\n" + section.title + "\n" + section.text`（文档侧不加 instruct）；
-- `role=example` 且 text 只有 `[code example]` 的，跳过；同 section 的 `examples[].code` 追加到 chunk 末尾；
-- 去重键：`sourceKey = page.id + "#" + section.id`，重导入幂等。
+| 脚本 | 职责 |
+|---|---|
+| `scripts/fetch_school_docs.py` | 列表页→文章页→Markdown；限速 1s、断点续跑（manifest 去重）、公示/名单类标题自动跳过（个人数据）；栏目配置读 `data/corpus_school/sources.local.json`（gitignore），仓库只提交 `scripts/sources.example.json` 占位——真实站点地址不进代码 |
+| `scripts/anonymize_corpus.py` | 脱敏（幂等，`--check` 验残）：校名→"我校"、域名→demo.edu.cn、区号/邮编/备案号打码、手机号中段掩码、邮箱本地名→xxx、pandoc 透传的 HTML 标签白名单剥离 |
 
-导入落地为**一条** `knowledge_document`（标题"Redis 官方文档（NDJSON 快照）"，`source_type=NDJSON`，chunk_count≈2.3 万，状态 PUBLISHED），避免文档列表被 2960 行淹没；引用信息（url + anchor）存在 chunk 上。
+**脱敏决策记录**：
+- 系统品牌 = "中部某高校 · 智慧校园服务台（课程演示）"，**不绑定真实校名**，需求/设计/PPT/界面全链路不出现；
+- 校名替换词 = "我校"（官方文档本就是学校口吻，问答读起来自然）；标识符（区号/邮编/域名/地址）全部打码；
+- 原始 URL 只存 `manifest.jsonl`（gitignore，仅本地溯源），语料目录不入库。
 
-命令（计划）：
-```
-mvn spring-boot:run -Dspring-boot.run.arguments="--import-docs=docs.ndjson.gz --limit=2000"
-```
-`--limit` 用于先导入子集跑通链路（全量向量化预计 10–20 分钟，一次性）。
+**已定（设计方拍板，2026-12-08）**：正文地域词"新疆"（354 处）/"兵团"（542 处）**保留**——
+不指代校名，且打码会损伤上级文件标题的引用可读性；演示叙事上不主动引用兵团文件即可。
+
+**导入设计（待落地，下一里程碑）**：
+- 每篇 Markdown（front matter：title/url/column/published）= 一条 `knowledge_document`，状态 PUBLISHED；
+- 分块：按标题层级 + 段落切，单块 ≤1000 字符，块文本 = 标题路径 + 正文；`source_key = url#块序号` 幂等；
+- 178 篇的 PDF 版式文本已并入正文，无需单独 PDF 解析链路；
+- 中文全文索引待验证（见 §5.1 与 §11）。
 
 ### 4.2 分段表（业务表 + 向量 + 全文，一张表）
 
@@ -171,8 +185,7 @@ CREATE TABLE document_chunk (
 融合: RRF(score = Σ 1/(60+rank))，取 top6
 ```
 
-- 语料是英文，关键词路径对英文问题有效（`maxmemory-policy`、`appendonly` 这类专有名词正是它的价值）；中文问题 MATCH 为空时自动退化为纯向量，不报错；
-- 中文问题靠 Qwen3 的跨语言能力检索英文文档，评测集里会专门放中英混合问题验证；
+- **v4 语料为中文**：向量路径天然适配（Qwen3 中文原生，原"跨语言检索"验证项作废）；关键词路径待验证——MariaDB 默认 FULLTEXT 解析器按空白分词，对中文基本无效，需实测 ngram/meCab 解析器，失败则退化为纯向量（不报错，RRF 退化为单路）；
 - 距离阈值初值 `cosine distance > 0.55` 判弱相关，用评测集校准；
 - 重排序不做（demo 范围），但预留 `RerankService` 接口，评测章可对比。
 
@@ -242,7 +255,7 @@ CREATE TABLE document_chunk (
 
 ## 8. 环境与启动
 
-**当前缺口**：连接不上现有 MariaDB（`root` 与当前用户 `PS` 都需要密码）。需要你选一种：
+**当前缺口（已解决，v4 注）**：2026-11-27 已完成 root 重置与建库，凭据在本地 `.env`（600 权限，不入库），下文 A/B 选择不再需要。原文保留：
 
 - A. 把 root 密码给我（只写进本地 `.env`，不提交）；
 - B. 你执行（推荐）：
@@ -264,11 +277,12 @@ CREATE TABLE document_chunk (
 
 ---
 
-## 9. 评测（30 条）
+## 9. 评测（≥30 条，对齐项目 2 验收硬指标）
 
-- 语料天然适合出题：命令语法、配置项、报错、主从/集群、持久化、ACL。
-- `eval/questions.jsonl`：30 条，字段 `question / gold_chunk_ids / reference_answer / type / should_refuse`；题型覆盖直答、同义改写、跨节、中文提问英文文档、无答案、注入。
-- 3 组对比：仅向量、仅关键词（限英文题）、混合 RRF；指标 Recall@5 / MRR@10 / 引用准确率 / 拒答正确率 / P95 延迟。
+- 语料换向后重新出题：从 493 篇流程文档出中文题（选课、转专业、成绩单盖章、考试报名、学位证补办、教室借用…）；
+- `eval/questions.jsonl`：≥30 条，字段不变 `question / gold_chunk_ids / reference_answer / type / should_refuse`；题型覆盖直答、同义改写、跨栏目、无答案拒答、提示词注入；
+- 原 35 条 Redis 英文题作废（保留在 git 历史）；
+- 对比组：仅向量 vs 混合 RRF（关键词路验证后决定是否纳入）；指标 Recall@5 / MRR@10 / 引用准确率 / 拒答正确率 / P95 延迟；
 - 人工抽检 10 条答案正确性；输出 `eval/report.md`。
 
 ---
@@ -277,7 +291,7 @@ CREATE TABLE document_chunk (
 
 1. 骨架：Spring Boot + schema + 登录/JWT/角色 + 统一异常。
 2. Embedding：ONNX 客户端跑通，命令行验证 1024 维与相似度。
-3. 语料导入：NDJSON 解析 → chunk → 向量化 → 批量入库；`--limit` 先跑 2000。
+3. 语料导入：Markdown front matter → 分块 → 向量化 → 批量入库；先 50 篇验证再全量 493 篇。
 4. 检索：向量 SQL + 全文 SQL + RRF + 阈值，写单测。
 5. 问答：Prompt + DeepSeek + 引用校验 + 降级。
 6. 文档上传/发布/下线（PDFBox/POI）。
@@ -286,9 +300,9 @@ CREATE TABLE document_chunk (
 
 ---
 
-## 11. 待确认
+## 11. 待确认（v4）
 
-1. **MariaDB 凭据**：选 A 还是 B？
-2. **导入规模**：先 2000 节跑通再全量，还是直接全量 2.3 万节（多等 10–20 分钟）？
-3. **演示语言**：评测/演示以英文问 Redis 文档为主、中文问题作为跨语言能力展示，可以吗？
-4. 上传功能保留 PDF/DOCX/TXT/MD 四种，够吗？
+1. ~~**地域词**~~ **已定（2026-12-08）**：保留"新疆/兵团"——不指代校名，保引用可读性；演示不主动引用兵团文件。
+2. **中文全文索引**：MariaDB 13 FULLTEXT 中文分词方案（ngram / meCab 插件 / 放弃关键词路）——需要一次实测后定。
+3. **README**：仍写 Redis 语料，等 Markdown 导入落地后一并改（避免文档与代码不同步）。
+4. 上传功能保留 PDF/DOCX/TXT/MD 四种，够吗？（v3 遗留）

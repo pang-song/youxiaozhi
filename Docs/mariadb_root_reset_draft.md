@@ -163,7 +163,7 @@ sudo systemctl start mariadb
 | 23k×1024 检索 | 已验证走索引 | 可用，但需自己管扩展与向量序列化 |
 | 并发 | 多连接读写 | 单写者，演示够用 |
 | 与需求文档 | "MySQL 8" 近似 | 偏离较大 |
-| MyBatis-Plus | 官方支持 | 方言支持较弱 |
+| JdbcTemplate（spring-jdbc） | 标准 JDBC，无方言依赖 | 同样可用，SQL 手写 |
 
 结论：**这个项目继续用 MariaDB**——它已经在跑，向量和全文都验证过了，换成 SQLite 反而多一个原生扩展和一个 JDBC 加载环节。
 SQLite 更适合"没有向量检索需求"的小工具；以后单机小项目要存结构化数据，SQLite 确实是首选。
